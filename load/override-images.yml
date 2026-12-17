@@ -1,0 +1,9 @@
+services:
+  delta-notifier:
+    image: nvdk/mu-delta-notifier:1.1.0
+    volumes: !override
+      - ./config/delta:/config
+    environment: !reset {}
+    ports: !reset []
+  search:
+    image: ${SEARCH_IMAGE:-mu-search:inline}

@@ -2,6 +2,9 @@
 data/db/*
 data/elasticsearch/*
 data/cache/*
+data/search/*
 config/update-handler.store
 *~
 \#*\#
+load/results/
+

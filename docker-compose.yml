@@ -35,7 +35,8 @@ services:
       - "8888:80"
     volumes:
       - ./config:/config
-      - ./data/attachments:/data
+      - ./data/search:/data
+      - ./data/files:/share
       - ./data/cache:/cache
     logging: *default-logging
   elasticsearch:
