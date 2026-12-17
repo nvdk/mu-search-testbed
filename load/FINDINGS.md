@@ -69,3 +69,49 @@ pattern (requests stuck for the full 60 s timeout) matches earlier WEBrick runs 
 
 Conclusions: Puma serves every request where WEBrick times out and drops delta posts; the pool size made
 no measurable difference; with the runner fix the burst load is indexed as it arrives, even with 4 threads.
+
+## Full chain (sparql-parser, delta-notifier, dispatcher)
+
+`run-chain.sh` / `chain-bursts.js`: writes go through sparql-parser (sudo), which sends deltas to the
+delta-notifier (2 s grace period), which posts them to search; searches go through mu-dispatcher.
+3 bursts of 60 s at 10 writes/s (one title change each = 2 update operations), 100 searches/s, 8 update threads,
+both fixes.
+
+| run      | search p95 burst / quiet | failed | writes p95 | freshness p50 / max | threads | heap max |
+|----------|--------------------------|--------|------------|---------------------|---------|----------|
+| Puma     | 13 / 6 ms                | 0%     | 12 ms      | 2.7 s / 3.3 s       | 82      | 367 MB   |
+| WEBrick  | 13 / 6 ms                | 0%     | 11 ms      | 2.7 s / 3.3 s       | 79      | 379 MB   |
+
+Through the dispatcher both servers behave the same at this load: the dispatcher only holds a few
+connections to search. The earlier WEBrick failures needed many concurrent connections (k6 directly on search).
+
+### sparql-parser delivers at most ~25 delta messages/s
+
+sparql-parser (0.0.15) sends one delta message per update operation, sequentially from a single thread
+(`delta/message-bus.lisp`). A packet capture shows every message stalling ~40 ms: the request goes out in two
+segments, Nagle holds the next one until the notifier's delayed ACK. Result: a fixed ~25.6 messages/s,
+independent of load (notifier `/metrics`, `deltanotifier_deltas_received_total`).
+At 20 writes/s of 5 title changes (200 operations/s) a 60 s burst took over 3 minutes to reach search;
+nothing was lost, the backlog sits in sparql-parser's memory.
+Fix belongs in sparql-parser: `TCP_NODELAY` on the delta connection, or send the queued messages of a bus
+cycle as one request.
+
+### Spike of concurrent searches through the dispatcher
+
+`run-spike.sh` / `chain-spike.js`: 30 s at 100 searches/s, 20 s with 300 searches in flight at once,
+then 90 s at 100 searches/s again.
+
+| phase  | Puma                                   | WEBrick                                         |
+|--------|----------------------------------------|-------------------------------------------------|
+| before | p95 17 ms, 0% failed                   | p95 20 ms, 0% failed                            |
+| spike  | p95 146 ms, 0% failed, 75,428 searches | p95 30 s, **74.6% failed**, 668 searches        |
+| after  | p95 7 ms, 0% failed                    | p95 4.1 s, **6.3% failed** for about a minute   |
+| threads / connections | 79 / 301                | 173 / 151                                       |
+
+The dispatcher opens a connection per concurrent request. Puma keeps them all with ~75 threads and serves
+the spike; WEBrick caps out at 100 connection threads, requests queue until they time out, and it takes about
+a minute after the spike to recover.
+
+**Conclusion:** at steady load through the dispatcher WEBrick is fine; any spike in concurrent requests
+(a busy moment, a slow query holding requests up, a reindex) makes WEBrick fail requests, during and after
+the spike. Puma doesn't. Switch to Puma.

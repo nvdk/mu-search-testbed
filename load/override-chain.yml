@@ -1,0 +1,8 @@
+# the production request path: searches through a dispatcher, which keeps its connections to search open
+services:
+  dispatcher:
+    image: semtech/mu-dispatcher:2.1.0-beta.2
+    volumes:
+      - ./load/dispatcher:/config
+    ports:
+      - "8889:80"
